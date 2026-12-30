@@ -3,7 +3,7 @@ use image::{ImageDecoder, ImageReader};
 use std::{fs::DirBuilder, os::unix::fs::DirBuilderExt, time::SystemTime};
 use std::{path::PathBuf, process::Command};
 
-fn archive_file() -> std::io::Result<PathBuf> {
+fn archive_prefix() -> std::io::Result<PathBuf> {
     let dir = match std::env::var_os("SNAPBOOTH_DIR").filter(|d| !d.is_empty()) {
         Some(path) => PathBuf::from(path),
         None => std::env::home_dir()
@@ -15,13 +15,12 @@ fn archive_file() -> std::io::Result<PathBuf> {
         .duration_since(SystemTime::UNIX_EPOCH)
         .map_err(std::io::Error::other)?
         .as_millis();
-    // Reserve a unique filename before triggering the shutter. Keep it even
-    // if decoding, printing or a later stage of the transfer fails.
-    let file = tempfile::Builder::new()
+    // Reserve a fresh prefix per shutter press. gphoto2 numbers each
+    // individual frame, even if the camera is in continuous drive mode.
+    let marker = tempfile::Builder::new()
         .prefix(&format!("snap-{stamp}-"))
-        .suffix(".jpg")
         .tempfile_in(&dir)?;
-    Ok(file.into_temp_path().keep()?)
+    Ok(marker.path().to_owned())
 }
 
 #[derive(Clone)]
@@ -49,10 +48,12 @@ impl Mode {
         match self {
             Mode::Demo(path) => shot.path = path.clone(),
             Mode::Usb(_) => {
-                let path =
-                    archive_file().map_err(|e| format!("Cannot prepare photo archive: {e}"))?;
+                let prefix =
+                    archive_prefix().map_err(|e| format!("Cannot prepare photo archive: {e}"))?;
+                let path = prefix.with_extension("001.jpg");
+                let pattern = prefix.with_extension("%03n.jpg");
                 eprintln!("Saving {}", path.display());
-                let result = checked(
+                checked(
                     Command::new("timeout")
                         .args([
                             "-k",
@@ -60,18 +61,12 @@ impl Mode {
                             "25",
                             "gphoto2",
                             "--capture-image-and-download",
-                            "--force-overwrite",
+                            "--filenumber",
+                            "1",
                             "--filename",
                         ])
-                        .arg(&path),
-                );
-                if path.metadata().is_ok_and(|m| m.len() == 0) {
-                    let _ = std::fs::remove_file(&path);
-                    return Err(result
-                        .err()
-                        .unwrap_or_else(|| "Camera returned an empty file".into()));
-                }
-                result?;
+                        .arg(&pattern),
+                )?;
                 shot.path = Some(path);
             }
         }

@@ -51,7 +51,7 @@ fn wired_rehearsal() {
         for (name, body) in [
             (
                 "gphoto2",
-                r#"test "$1" = --capture-image-and-download && test "$2" = --force-overwrite && test "$3" = --filename && cp test.jpg "$4""#,
+                r#"test "$1" = --capture-image-and-download && test "$2" = --filenumber && test "$3" = 1 && test "$4" = --filename && test "$5" != "${5%.%03n.jpg}" && cp test.jpg "${5%.%03n.jpg}.001.jpg" && cp test.jpg "${5%.%03n.jpg}.002.jpg""#,
             ),
             (
                 "lp",
@@ -77,12 +77,14 @@ fn wired_rehearsal() {
         Booth {
             mode: Mode::Usb("Booth".into()),
             screen: Screen::Ready,
+            live: None,
+            retry: Instant::now(),
         },
         Context::default(),
         Instant::now(),
     );
     h.frame(vec![]);
-    h.tap(512., 384.);
+    h.tap(512., 685.);
     h.advance(4);
     assert!(matches!(h.0.screen, Screen::Countdown(_)));
     h.advance(1);
@@ -97,12 +99,12 @@ fn wired_rehearsal() {
     assert_eq!(fs::read_to_string("jobs").unwrap(), "printed\n");
     h.advance(6);
     assert!(matches!(h.0.screen, Screen::Ready));
-    h.tap(512., 384.);
+    h.tap(512., 685.);
     h.advance(5);
     h.advance(45);
     assert!(matches!(h.0.screen, Screen::Ready));
     fs::write("lp", "#!/bin/sh\nexit 1\n").unwrap();
-    h.tap(512., 384.);
+    h.tap(512., 685.);
     h.advance(5);
     h.tap(670., 690.);
     h.advance(0);
@@ -115,7 +117,7 @@ fn wired_rehearsal() {
         .unwrap()
         .collect::<Result<Vec<_>, _>>()
         .unwrap();
-    assert_eq!(files.len(), 4);
+    assert_eq!(files.len(), 8);
     for entry in files {
         assert_eq!(entry.path().extension().unwrap(), "jpg");
         assert_eq!(fs::read(entry.path()).unwrap(), original);
@@ -128,6 +130,8 @@ fn idle_review_and_camera_error_reset() {
         Booth {
             mode: Mode::Demo(None),
             screen: Screen::Ready,
+            live: None,
+            retry: Instant::now(),
         },
         Context::default(),
         Instant::now(),
@@ -147,4 +151,45 @@ fn idle_review_and_camera_error_reset() {
     ));
     h.advance(5);
     assert!(matches!(h.0.screen, Screen::Ready));
+}
+
+#[test]
+#[ignore = "Triggers one real shutter release and archives the original"]
+fn sony_capture() {
+    let now = Instant::now();
+    let mut h = Harness(
+        Booth {
+            mode: Mode::Usb(String::new()),
+            screen: Screen::Ready,
+            live: None,
+            retry: now,
+        },
+        Context::default(),
+        now,
+    );
+    h.frame(vec![]);
+    let mut count = 0;
+    for _ in 0..150 {
+        thread::sleep(Duration::from_millis(100));
+        h.2 = Instant::now();
+        h.frame(vec![]);
+        if let Some(tex) = h.0.live.as_mut().and_then(|l| l.frame(&h.1)) {
+            if count == 0 {
+                eprintln!("Live view {:?}", tex.size());
+            }
+            count += 1;
+        }
+        if count >= 3 && matches!(h.0.screen, Screen::Ready) {
+            h.tap(512., 685.);
+            assert!(matches!(h.0.screen, Screen::Countdown(_)));
+        }
+        if matches!(h.0.screen, Screen::Capture(_)) {
+            break;
+        }
+    }
+    let Screen::Capture(job) = h.0.screen else {
+        panic!("No capture")
+    };
+    let (_, review) = job.join().unwrap().unwrap();
+    eprintln!("Review thumbnail {:?}", review.size);
 }

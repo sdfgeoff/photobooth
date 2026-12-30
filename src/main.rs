@@ -1,4 +1,5 @@
 mod device;
+mod preview;
 use device::{Mode, Shot};
 use eframe::egui::*;
 use std::{
@@ -17,6 +18,8 @@ enum Screen {
 struct Booth {
     mode: Mode,
     screen: Screen,
+    live: Option<preview::Preview>,
+    retry: Instant,
 }
 
 const MINT: Color32 = Color32::from_rgb(138, 240, 199);
@@ -47,7 +50,11 @@ impl Booth {
         self.screen = match &self.screen {
             Screen::Countdown(end) if now >= *end => {
                 let mode = self.mode.clone();
-                Screen::Capture(thread::spawn(move || mode.capture()))
+                let live = self.live.take();
+                Screen::Capture(thread::spawn(move || {
+                    drop(live);
+                    mode.capture()
+                }))
             }
             Screen::Review(_, _, end) | Screen::Message(_, end) if now >= *end => Screen::Ready,
             _ => return,
@@ -97,6 +104,20 @@ impl Booth {
         if !matches!(self.screen, Screen::Ready) {
             ctx.request_repaint_after(Duration::from_millis(60));
         }
+        let show_live = matches!(self.mode, Mode::Usb(_))
+            && matches!(self.screen, Screen::Ready | Screen::Countdown(_));
+        if show_live {
+            ctx.request_repaint_after(Duration::from_millis(33));
+            if self.live.as_ref().is_some_and(|live| live.stalled()) {
+                self.live = None;
+            }
+            if self.live.is_none() && now >= self.retry {
+                self.retry = now + Duration::from_secs(2);
+                self.live = preview::Preview::start()
+                    .map_err(|e| eprintln!("Live view: {e}"))
+                    .ok();
+            }
+        }
         CentralPanel::default()
             .frame(Frame::NONE.fill(INK))
             .show(ctx, |ui| {
@@ -104,6 +125,35 @@ impl Booth {
                 let center = r.center();
                 let height = (r.height() * 0.14).clamp(52., 104.);
                 let width = (r.width() * 0.9).min(620.);
+                let shutter = if show_live {
+                    r.center_bottom() - vec2(0., height * 0.625 + 18.)
+                } else {
+                    center
+                };
+                if show_live {
+                    let area = Rect::from_min_max(
+                        r.min + vec2(12., 12.),
+                        pos2(r.right() - 12., shutter.y - height * 0.625 - 12.),
+                    );
+                    if let Some(tex) = self.live.as_mut().and_then(|live| live.frame(ctx)) {
+                        let size = tex.size_vec2();
+                        let scale = (area.size() / size).min_elem().max(0.);
+                        ui.painter().image(
+                            tex.id(),
+                            Rect::from_center_size(area.center(), size * scale),
+                            Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
+                            Color32::WHITE,
+                        );
+                    } else {
+                        ui.painter().text(
+                            area.center(),
+                            Align2::CENTER_CENTER,
+                            "Connecting to camera…",
+                            FontId::proportional(26.),
+                            Color32::WHITE,
+                        );
+                    }
+                }
                 let title = |s: &str, scale: f32| {
                     ui.painter().text(
                         center,
@@ -125,14 +175,25 @@ impl Booth {
                 match &mut self.screen {
                     Screen::Ready => {
                         let rect =
-                            Rect::from_center_size(center, vec2(width.min(400.), height * 1.25));
+                            Rect::from_center_size(shutter, vec2(width.min(400.), height * 1.25));
                         if button(ui, rect, "Take photo", true) {
                             self.screen = Screen::Countdown(now + Duration::from_secs(5));
                             ctx.request_repaint();
                         }
                     }
                     Screen::Countdown(end) => {
-                        title(&(*end - now).as_secs_f32().ceil().to_string(), 4.)
+                        let number = (*end - now).as_secs_f32().ceil().to_string();
+                        if show_live {
+                            ui.painter().text(
+                                shutter,
+                                Align2::CENTER_CENTER,
+                                number,
+                                FontId::proportional(height * 1.25),
+                                MINT,
+                            );
+                        } else {
+                            title(&number, 4.)
+                        }
                     }
                     Screen::Capture(_) => title("Smile!", 1.),
                     Screen::Printing(_) => title("Sending…", 1.),
@@ -206,6 +267,8 @@ fn main() -> eframe::Result {
             Ok(Box::new(Booth {
                 mode,
                 screen: Screen::Ready,
+                live: None,
+                retry: Instant::now(),
             }))
         }),
     )
