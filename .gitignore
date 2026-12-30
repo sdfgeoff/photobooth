@@ -1,0 +1,6 @@
+/target/
+/snapbooth
+/*.tar.gz
+/photos/
+*.jpg
+*.JPG

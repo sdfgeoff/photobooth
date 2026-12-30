@@ -1,0 +1,13 @@
+# Snapbooth
+
+Run from a writable directory on Linux with a desktop and a working Vulkan or OpenGL driver. The included binary is for x86-64 Linux. If incompatible, rebuild with recent stable Rust using `cargo build --release --locked` and run `./target/release/snapbooth` in place of `./snapbooth`.
+
+1. Try `./snapbooth --demo` or `./snapbooth --demo sample.jpg`. Demo never accesses either device. Escape exits.
+2. Connect the Sony A7C by USB data cable. Select PC Remote over USB, JPEG only and computer as the save destination. Close other camera apps. Install gphoto2, GNU coreutils, CUPS and Gutenprint 5.3.5 or newer. Use a fresh directory and run `gphoto2 --auto-detect` then `gphoto2 --capture-image-and-download --filename check.jpg`. Check focus, framing and shutter delay. Use a fixed tripod and mark where to stand. There is no live view.
+3. Connect the CP1500 by a second USB data cable. In CUPS (http://localhost:631/admin) select the local Gutenprint dye-sub USB device and CP1500 driver. Name the queue Booth and set the loaded paper size as default. Verify with `lpstat -v Booth`. If the USB device is missing, check for ipp-usb claiming the printer. See [driver release notes](https://wiki.linuxfromscratch.org/blfs/ticket/21235) and [IPP-over-USB issues](https://github.com/OpenPrinting/cups/discussions/994).
+4. With Wi-Fi off, run `lp -d Booth -n 1 -o fit-to-page -- check.jpg`. This uses one sheet. Verify margins and orientation. The driver controls the final crop. The app uses the queue you specify, so verify that it is local.
+5. Run `./snapbooth --printer Booth`. Tap Take photo for a five-second countdown. Retake starts a new countdown. Print submits one original JPEG. The screen resets after five seconds or after 45 seconds of inactivity on review. Disable screen lock and sleep for the event. Rehearse several times after a cold boot with Wi-Fi off.
+
+“Sent to printer” means CUPS accepted the job. Check `lpstat -o Booth` before retrying after a timeout. Check terminal output for errors. No automatic retry. The app drops its temporary photo directory on retake, idle reset or completion of submission, including failed submission. Forced termination may leave .snapbooth-* directories. Camera and CUPS retention depend on their settings. There is no gallery or archive.
+
+Run `cargo test --locked` for simulated input and fake camera and print tests.

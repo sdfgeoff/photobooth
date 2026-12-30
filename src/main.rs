@@ -1,0 +1,215 @@
+mod device;
+use device::{Mode, Shot};
+use eframe::egui::*;
+use std::{
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+
+enum Screen {
+    Ready,
+    Countdown(Instant),
+    Capture(JoinHandle<Result<(Shot, ColorImage), String>>),
+    Review(Option<Shot>, TextureHandle, Instant),
+    Printing(JoinHandle<Result<(), String>>),
+    Message(&'static str, Instant),
+}
+struct Booth {
+    mode: Mode,
+    screen: Screen,
+}
+
+const MINT: Color32 = Color32::from_rgb(138, 240, 199);
+const INK: Color32 = Color32::from_rgb(15, 27, 32);
+
+fn button(ui: &mut Ui, rect: Rect, label: &str, primary: bool) -> bool {
+    let (bg, fg) = if primary {
+        (MINT, INK)
+    } else {
+        (Color32::from_rgb(46, 65, 73), Color32::WHITE)
+    };
+    ui.put(
+        rect,
+        Button::new(
+            RichText::new(label)
+                .size((rect.height() * 0.36).min(rect.width() / 6.5))
+                .color(fg)
+                .strong(),
+        )
+        .fill(bg)
+        .corner_radius(22),
+    )
+    .clicked()
+}
+
+impl Booth {
+    fn tick(&mut self, now: Instant) {
+        self.screen = match &self.screen {
+            Screen::Countdown(end) if now >= *end => {
+                let mode = self.mode.clone();
+                Screen::Capture(thread::spawn(move || mode.capture()))
+            }
+            Screen::Review(_, _, end) | Screen::Message(_, end) if now >= *end => Screen::Ready,
+            _ => return,
+        };
+    }
+    fn update_ui(&mut self, ctx: &Context, now: Instant) {
+        self.tick(now);
+        if matches!(&self.screen,Screen::Capture(h) if h.is_finished())
+            || matches!(&self.screen,Screen::Printing(h) if h.is_finished())
+        {
+            let until = now + Duration::from_secs(5);
+            self.screen = match std::mem::replace(&mut self.screen, Screen::Ready) {
+                Screen::Capture(h) => match h
+                    .join()
+                    .unwrap_or_else(|_| Err("Capture worker failed".into()))
+                {
+                    Ok((shot, pixels)) => Screen::Review(
+                        Some(shot),
+                        ctx.load_texture("review", pixels, TextureOptions::LINEAR),
+                        now + Duration::from_secs(45),
+                    ),
+                    Err(e) => {
+                        eprintln!("{e}");
+                        Screen::Message("Camera error. Please try again.", until)
+                    }
+                },
+                Screen::Printing(h) => match h
+                    .join()
+                    .unwrap_or_else(|_| Err("Print worker failed".into()))
+                {
+                    Ok(()) => Screen::Message(
+                        if matches!(self.mode, Mode::Demo(_)) {
+                            "Demo complete"
+                        } else {
+                            "Sent to printer"
+                        },
+                        until,
+                    ),
+                    Err(e) => {
+                        eprintln!("{e}");
+                        Screen::Message("Please check the printer", until)
+                    }
+                },
+                _ => unreachable!(),
+            };
+        }
+        if !matches!(self.screen, Screen::Ready) {
+            ctx.request_repaint_after(Duration::from_millis(60));
+        }
+        CentralPanel::default()
+            .frame(Frame::NONE.fill(INK))
+            .show(ctx, |ui| {
+                let r = ui.max_rect();
+                let center = r.center();
+                let height = (r.height() * 0.14).clamp(52., 104.);
+                let width = (r.width() * 0.9).min(620.);
+                let title = |s: &str, scale: f32| {
+                    ui.painter().text(
+                        center,
+                        Align2::CENTER_CENTER,
+                        s,
+                        FontId::proportional((r.width() / 18.).min(58.) * scale),
+                        MINT,
+                    );
+                };
+                if matches!(self.mode, Mode::Demo(_)) {
+                    ui.painter().text(
+                        r.center_top() + vec2(0., 10.),
+                        Align2::CENTER_TOP,
+                        "DEMO",
+                        FontId::proportional(15.),
+                        MINT,
+                    );
+                }
+                match &mut self.screen {
+                    Screen::Ready => {
+                        let rect =
+                            Rect::from_center_size(center, vec2(width.min(400.), height * 1.25));
+                        if button(ui, rect, "Take photo", true) {
+                            self.screen = Screen::Countdown(now + Duration::from_secs(5));
+                            ctx.request_repaint();
+                        }
+                    }
+                    Screen::Countdown(end) => {
+                        title(&(*end - now).as_secs_f32().ceil().to_string(), 4.)
+                    }
+                    Screen::Capture(_) => title("Smile!", 1.),
+                    Screen::Printing(_) => title("Sending…", 1.),
+                    Screen::Message(msg, _) => title(msg, 0.95),
+                    Screen::Review(shot, tex, _) => {
+                        let bar = Rect::from_center_size(
+                            r.center_bottom() - vec2(0., height * 0.5 + 20.),
+                            vec2(width, height),
+                        );
+                        let area = Rect::from_min_max(
+                            r.min + vec2(16., 34.),
+                            pos2(r.right() - 16., bar.top() - 16.),
+                        );
+                        let size = tex.size_vec2();
+                        let scale = (area.size() / size).min_elem().max(0.);
+                        ui.painter().image(
+                            tex.id(),
+                            Rect::from_center_size(area.center(), size * scale),
+                            Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
+                            Color32::WHITE,
+                        );
+                        let half = vec2(width / 2. - 8., height);
+                        if button(ui, Rect::from_min_size(bar.min, half), "Retake", false) {
+                            self.screen = Screen::Countdown(now + Duration::from_secs(5));
+                        } else if button(
+                            ui,
+                            Rect::from_min_size(bar.max - half, half),
+                            "Print",
+                            true,
+                        ) {
+                            let mode = self.mode.clone();
+                            let photo = shot.take().unwrap();
+                            self.screen =
+                                Screen::Printing(thread::spawn(move || mode.print(photo)));
+                        }
+                    }
+                }
+            });
+    }
+}
+
+impl eframe::App for Booth {
+    fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
+        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+        }
+        self.update_ui(ctx, Instant::now());
+    }
+}
+
+fn main() -> eframe::Result {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    let mode = match args.as_slice() {
+        [s] if s == "--demo" => Mode::Demo(None),
+        [s, path] if s == "--demo" => Mode::Demo(Some(path.into())),
+        [s, q] if s == "--printer" && !q.is_empty() => Mode::Usb(q.clone()),
+        _ => {
+            eprintln!("Usage: snapbooth --demo [photo.jpg] | --printer QUEUE");
+            std::process::exit(2)
+        }
+    };
+    let options = eframe::NativeOptions {
+        renderer: eframe::Renderer::Wgpu,
+        viewport: ViewportBuilder::default().with_fullscreen(true),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "Snapbooth",
+        options,
+        Box::new(move |_| {
+            Ok(Box::new(Booth {
+                mode,
+                screen: Screen::Ready,
+            }))
+        }),
+    )
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,12 @@
+[package]
+name = "snapbooth"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+eframe = { version = "0.31.1", default-features = false, features = ["wgpu","default_fonts","wayland","x11"] }
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
+tempfile = "3"
+
+[profile.dev]
+debug = 0
