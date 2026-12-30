@@ -1,7 +1,28 @@
 use eframe::egui::ColorImage;
 use image::{ImageDecoder, ImageReader};
+use std::{fs::DirBuilder, os::unix::fs::DirBuilderExt, time::SystemTime};
 use std::{path::PathBuf, process::Command};
-use tempfile::TempDir;
+
+fn archive_file() -> std::io::Result<PathBuf> {
+    let dir = match std::env::var_os("SNAPBOOTH_DIR").filter(|d| !d.is_empty()) {
+        Some(path) => PathBuf::from(path),
+        None => std::env::home_dir()
+            .ok_or_else(|| std::io::Error::other("Set SNAPBOOTH_DIR"))?
+            .join("Pictures/Snapbooth"),
+    };
+    DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
+    let stamp = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_err(std::io::Error::other)?
+        .as_millis();
+    // Reserve a unique filename before triggering the shutter. Keep it even
+    // if decoding, printing or a later stage of the transfer fails.
+    let file = tempfile::Builder::new()
+        .prefix(&format!("snap-{stamp}-"))
+        .suffix(".jpg")
+        .tempfile_in(&dir)?;
+    Ok(file.into_temp_path().keep()?)
+}
 
 #[derive(Clone)]
 pub enum Mode {
@@ -11,7 +32,6 @@ pub enum Mode {
 
 pub struct Shot {
     path: Option<PathBuf>,
-    _session: Option<TempDir>,
 }
 
 fn checked(command: &mut Command) -> Result<(), String> {
@@ -25,19 +45,14 @@ fn checked(command: &mut Command) -> Result<(), String> {
 
 impl Mode {
     pub fn capture(&self) -> Result<(Shot, ColorImage), String> {
-        let mut shot = Shot {
-            path: None,
-            _session: None,
-        };
+        let mut shot = Shot { path: None };
         match self {
             Mode::Demo(path) => shot.path = path.clone(),
             Mode::Usb(_) => {
-                let dir = tempfile::Builder::new()
-                    .prefix(".snapbooth-")
-                    .tempdir_in(".")
-                    .map_err(|e| e.to_string())?;
-                let path = dir.path().join("photo.jpg");
-                checked(
+                let path =
+                    archive_file().map_err(|e| format!("Cannot prepare photo archive: {e}"))?;
+                eprintln!("Saving {}", path.display());
+                let result = checked(
                     Command::new("timeout")
                         .args([
                             "-k",
@@ -45,12 +60,19 @@ impl Mode {
                             "25",
                             "gphoto2",
                             "--capture-image-and-download",
+                            "--force-overwrite",
                             "--filename",
                         ])
                         .arg(&path),
-                )?;
+                );
+                if path.metadata().is_ok_and(|m| m.len() == 0) {
+                    let _ = std::fs::remove_file(&path);
+                    return Err(result
+                        .err()
+                        .unwrap_or_else(|| "Camera returned an empty file".into()));
+                }
+                result?;
                 shot.path = Some(path);
-                shot._session = Some(dir);
             }
         }
         let preview = if let Some(path) = &shot.path {

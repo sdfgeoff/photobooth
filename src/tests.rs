@@ -51,7 +51,7 @@ fn wired_rehearsal() {
         for (name, body) in [
             (
                 "gphoto2",
-                r#"test "$1" = --capture-image-and-download && test "$2" = --filename && cp test.jpg "$3""#,
+                r#"test "$1" = --capture-image-and-download && test "$2" = --force-overwrite && test "$3" = --filename && cp test.jpg "$4""#,
             ),
             (
                 "lp",
@@ -65,6 +65,7 @@ fn wired_rehearsal() {
         assert!(Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "tests::wired_rehearsal"])
             .env("SNAPBOOTH_TEST_CHILD", "1")
+            .env("SNAPBOOTH_DIR", root.join("event photos"))
             .env("PATH", format!("{}:/usr/bin:/bin", root.display()))
             .current_dir(root)
             .status()
@@ -96,7 +97,29 @@ fn wired_rehearsal() {
     assert_eq!(fs::read_to_string("jobs").unwrap(), "printed\n");
     h.advance(6);
     assert!(matches!(h.0.screen, Screen::Ready));
-    assert_eq!(fs::read_dir(".").unwrap().count(), 4);
+    h.tap(512., 384.);
+    h.advance(5);
+    h.advance(45);
+    assert!(matches!(h.0.screen, Screen::Ready));
+    fs::write("lp", "#!/bin/sh\nexit 1\n").unwrap();
+    h.tap(512., 384.);
+    h.advance(5);
+    h.tap(670., 690.);
+    h.advance(0);
+    assert!(matches!(
+        h.0.screen,
+        Screen::Message("Please check the printer", _)
+    ));
+    let original = fs::read("test.jpg").unwrap();
+    let files = fs::read_dir("event photos")
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(files.len(), 4);
+    for entry in files {
+        assert_eq!(entry.path().extension().unwrap(), "jpg");
+        assert_eq!(fs::read(entry.path()).unwrap(), original);
+    }
 }
 
 #[test]
