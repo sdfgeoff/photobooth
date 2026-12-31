@@ -1,3 +1,4 @@
+mod awake;
 mod device;
 mod preview;
 mod printer;
@@ -17,6 +18,7 @@ enum Screen {
     Message(&'static str, Instant),
 }
 struct Booth {
+    confirming_exit: bool,
     sample: Option<TextureHandle>,
     mode: Mode,
     screen: Screen,
@@ -106,6 +108,24 @@ impl Booth {
         };
     }
     fn update_ui(&mut self, ctx: &Context, now: Instant) {
+        if ctx.input(|i| {
+            i.events.iter().any(|e| {
+                matches!(
+                    e,
+                    Event::Key {
+                        key: Key::Escape,
+                        pressed: true,
+                        repeat: false,
+                        ..
+                    }
+                )
+            })
+        }) {
+            self.confirming_exit = !self.confirming_exit;
+            if matches!(self.screen, Screen::Countdown(_)) {
+                self.screen = Screen::Ready;
+            }
+        }
         self.tick(now);
         if matches!(&self.screen,Screen::Capture(h) if h.is_finished())
             || matches!(&self.screen,Screen::Printing(h) if h.is_finished())
@@ -182,6 +202,9 @@ impl Booth {
         CentralPanel::default()
             .frame(Frame::NONE.fill(INK))
             .show(ctx, |ui| {
+                if self.confirming_exit {
+                    ui.disable();
+                }
                 let r = ui.max_rect();
                 let center = r.center();
                 let panel = layout(r);
@@ -272,14 +295,47 @@ impl Booth {
                     );
                 }
             });
+        if self.confirming_exit {
+            let response = Modal::new(Id::new("exit"))
+                .frame(Frame::NONE.fill(INK).corner_radius(24).inner_margin(24))
+                .backdrop_color(Color32::from_black_alpha(172))
+                .show(ctx, |ui| {
+                    let width = (ctx.screen_rect().width() - 80.).clamp(240., 560.);
+                    let (area, _) = ui.allocate_exact_size(vec2(width, 170.), Sense::hover());
+                    ui.painter().text(
+                        area.center_top() + vec2(0., 32.),
+                        Align2::CENTER_CENTER,
+                        "Are you sure you want to exit?",
+                        FontId::proportional((width / 15.).min(32.)),
+                        Color32::WHITE,
+                    );
+                    let size = vec2(width * 0.5 - 8., 78.);
+                    if button(
+                        ui,
+                        Rect::from_min_size(area.left_bottom() - vec2(0., size.y), size),
+                        "Cancel",
+                        true,
+                    ) {
+                        self.confirming_exit = false;
+                    }
+                    if button(
+                        ui,
+                        Rect::from_min_size(area.max - size, size),
+                        "Exit",
+                        false,
+                    ) {
+                        ctx.send_viewport_cmd(ViewportCommand::Close);
+                    }
+                });
+            if response.backdrop_response.clicked() {
+                self.confirming_exit = false;
+            }
+        }
     }
 }
 
 impl eframe::App for Booth {
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
-        if ctx.input(|i| i.key_pressed(Key::Escape)) {
-            ctx.send_viewport_cmd(ViewportCommand::Close);
-        }
         self.update_ui(ctx, Instant::now());
     }
 }
@@ -302,6 +358,7 @@ fn main() -> eframe::Result {
             std::process::exit(2)
         }
     };
+    let _awake = awake::hold();
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
         viewport: ViewportBuilder::default().with_fullscreen(true),
@@ -312,6 +369,7 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |_| {
             Ok(Box::new(Booth {
+                confirming_exit: false,
                 sample: None,
                 mode,
                 screen: Screen::Ready,

@@ -2,13 +2,17 @@ use super::*;
 
 struct Harness(Booth, Context, Instant);
 impl Harness {
-    fn frame(&mut self, events: Vec<Event>) {
+    fn frame(&mut self, events: Vec<Event>) -> bool {
         let input = RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1024., 768.))),
             events,
             ..Default::default()
         };
-        let _ = self.1.run(input, |ctx| self.0.update_ui(ctx, self.2));
+        let output = self.1.run(input, |ctx| self.0.update_ui(ctx, self.2));
+        output
+            .viewport_output
+            .values()
+            .any(|v| v.commands.contains(&ViewportCommand::Close))
     }
     fn tap(&mut self, x: f32, y: f32) {
         let pos = pos2(x, y);
@@ -42,6 +46,7 @@ impl Harness {
 fn idle_review_and_camera_error_reset() {
     let mut h = Harness(
         Booth {
+            confirming_exit: false,
             sample: None,
             mode: Mode::Demo(None),
             screen: Screen::Ready,
@@ -74,6 +79,7 @@ fn sony_capture() {
     let now = Instant::now();
     let mut h = Harness(
         Booth {
+            confirming_exit: false,
             sample: None,
             mode: Mode::Usb,
             screen: Screen::Ready,
@@ -114,6 +120,7 @@ fn sony_capture() {
 fn retake_and_print() {
     let mut h = Harness(
         Booth {
+            confirming_exit: false,
             sample: None,
             mode: Mode::Demo(None),
             screen: Screen::Ready,
@@ -156,4 +163,74 @@ fn preview_fills_screen_and_review_fits() {
         }
         assert!(!p.print.intersects(p.retake));
     }
+}
+
+#[test]
+fn escape_requires_confirmation() {
+    let now = Instant::now();
+    let mut h = Harness(
+        Booth {
+            confirming_exit: false,
+            sample: None,
+            mode: Mode::Demo(None),
+            screen: Screen::Ready,
+            live: None,
+            retry: now,
+        },
+        Context::default(),
+        now,
+    );
+    let escape = |pressed| {
+        vec![Event::Key {
+            key: Key::Escape,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }]
+    };
+    h.frame(vec![]);
+    h.tap(512., 685.);
+    assert!(matches!(h.0.screen, Screen::Countdown(_)));
+    assert!(!h.frame(escape(true)));
+    h.frame(escape(false));
+    assert!(h.0.confirming_exit);
+    h.advance(6);
+    assert!(matches!(h.0.screen, Screen::Ready));
+    h.tap(368., 430.);
+    assert!(!h.0.confirming_exit);
+    assert!(!h.frame(escape(true)));
+    h.frame(escape(false));
+    assert!(!h.frame(escape(true)));
+    h.frame(escape(false));
+    assert!(!h.0.confirming_exit);
+    assert!(!h.frame(escape(true)));
+    h.frame(escape(false));
+    h.frame(vec![]);
+    let pos = pos2(655., 430.);
+    let tap = |pressed| {
+        vec![
+            Event::PointerMoved(pos),
+            Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            },
+        ]
+    };
+    assert!(!h.frame(tap(true)));
+    assert!(h.frame(tap(false)));
+}
+
+#[test]
+#[ignore = "Requires an X11 session and systemd-logind"]
+fn inhibit_x11_idle() {
+    let (display, idle, _session) = crate::awake::hold();
+    assert!(
+        display.is_some(),
+        "X11 did not accept the screen saver inhibitor"
+    );
+    assert!(idle.is_some(), "logind did not grant the idle inhibitor");
+    std::thread::sleep(Duration::from_secs(4));
 }
