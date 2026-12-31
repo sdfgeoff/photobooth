@@ -25,3 +25,9 @@ sudo udevadm control --reload-rules
 ```
 
 Reconnect both USB cables and try again. No permission changes are needed if both devices already work. This rule does not apply to unattended system services or SSH-only sessions.
+
+## Builds and releases
+
+GitHub Actions checks formatting, runs the hardware-free tests and packages the Linux x86-64 executable on pull requests, pushes to main and manual runs. Download the `snapbooth-linux-x86_64` artifact from the workflow run. Extract the inner tarball with `tar -xzf snapbooth-linux-x86_64.tar.gz` to preserve the executable bit.
+
+To publish a release, update the version in Cargo.toml and Cargo.lock, commit it and push a matching tag such as `v0.4.0`. The workflow rejects mismatched tags. After the build passes, it publishes the executable archive, optional USB rule, README and SHA256SUMS to GitHub Releases. Download all four files into one directory and run `sha256sum --check SHA256SUMS` to check integrity.

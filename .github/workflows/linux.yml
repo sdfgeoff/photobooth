@@ -1,0 +1,65 @@
+name: Linux build and release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Set up Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt
+          rustup default stable
+      - name: Check release version
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          version=$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[0].version')
+          test "$GITHUB_REF_NAME" = "v$version" || { echo "Expected tag v$version"; exit 1; }
+      - run: cargo fmt --all --check
+      - name: Test without physical hardware
+        run: cargo test --release --locked
+      - name: Build and package
+        run: |
+          cargo build --release --locked
+          bash package.sh
+          mkdir dist
+          cp snapbooth-linux.tar.gz dist/snapbooth-linux-x86_64.tar.gz
+          cp 70-snapbooth.rules README.md dist/
+          cd dist
+          sha256sum snapbooth-linux-x86_64.tar.gz 70-snapbooth.rules README.md > SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: snapbooth-linux-x86_64
+          path: dist/
+          if-no-files-found: error
+
+  release:
+    needs: linux
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-22.04
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Verify artifacts and publish tagged release
+        run: |
+          gh run download "$GITHUB_RUN_ID" --name snapbooth-linux-x86_64
+          sha256sum --check SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes \
+            --title "Snapbooth $GITHUB_REF_NAME" \
+            snapbooth-linux-x86_64.tar.gz 70-snapbooth.rules README.md SHA256SUMS
