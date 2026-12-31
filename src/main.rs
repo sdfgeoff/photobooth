@@ -17,6 +17,7 @@ enum Screen {
     Message(&'static str, Instant),
 }
 struct Booth {
+    sample: Option<TextureHandle>,
     mode: Mode,
     screen: Screen,
     live: Option<preview::Preview>,
@@ -36,7 +37,10 @@ fn button(ui: &mut Ui, rect: Rect, label: &str, primary: bool) -> bool {
         rect,
         Button::new(
             RichText::new(label)
-                .size((rect.height() * 0.36).min(rect.width() / 6.5))
+                .size(
+                    (rect.height() * 0.36)
+                        .min(rect.width() / if label.contains('\n') { 4.2 } else { 6.5 }),
+                )
                 .color(fg)
                 .strong(),
         )
@@ -44,6 +48,60 @@ fn button(ui: &mut Ui, rect: Rect, label: &str, primary: bool) -> bool {
         .corner_radius(22),
     )
     .clicked()
+}
+
+struct Layout {
+    image: Rect,
+    shutter: Rect,
+    retake: Rect,
+    print: Rect,
+    side: bool,
+}
+
+fn layout(r: Rect) -> Layout {
+    let center = r.center();
+    let height = (r.height() * 0.14).clamp(52., 104.);
+    if r.aspect_ratio() >= 1.48 {
+        // Use the spare width beside a 3:2 frame for the controls.
+        let rail = (r.width() - 1.5 * r.height()).max((r.width() * 0.15).clamp(174., 320.));
+        let width = (rail - 24.).min(340.);
+        let x = r.right() - rail * 0.5;
+        let h = (height * 302. / width).max(height).min(r.height() * 0.40);
+        let shutter_h = (height * 1.25 * 400. / width).min(r.height() * 0.46);
+        let size = vec2(width, h);
+        Layout {
+            side: true,
+            image: Rect::from_min_max(r.min, pos2(r.right() - rail, r.bottom())),
+            shutter: Rect::from_center_size(pos2(x, center.y), vec2(width, shutter_h)),
+            retake: Rect::from_center_size(pos2(x, center.y - h * 0.5 - 8.), size),
+            print: Rect::from_center_size(pos2(x, center.y + h * 0.5 + 8.), size),
+        }
+    } else {
+        let width = (r.width() * 0.9).min(620.);
+        let size = vec2(width * 0.5 - 8., height);
+        let y = r.bottom() - height * 0.625 - 8.;
+        Layout {
+            side: false,
+            image: Rect::from_min_max(r.min, pos2(r.right(), y - height * 0.625 - 8.)),
+            shutter: Rect::from_center_size(
+                pos2(center.x, y),
+                vec2(width.min(400.), height * 1.25),
+            ),
+            retake: Rect::from_center_size(pos2(center.x - width * 0.25 - 4., y), size),
+            print: Rect::from_center_size(pos2(center.x + width * 0.25 + 4., y), size),
+        }
+    }
+}
+
+fn draw_frame(ui: &Ui, area: Rect, tex: &TextureHandle) {
+    let size = tex.size_vec2();
+    let scale = (area.size() / size).min_elem().max(0.);
+    ui.painter().image(
+        tex.id(),
+        Rect::from_center_size(area.center(), size * scale),
+        Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
+        Color32::WHITE,
+    );
 }
 
 impl Booth {
@@ -137,36 +195,30 @@ impl Booth {
             .show(ctx, |ui| {
                 let r = ui.max_rect();
                 let center = r.center();
-                let height = (r.height() * 0.14).clamp(52., 104.);
-                let width = (r.width() * 0.9).min(620.);
-                let shutter = if show_live {
-                    r.center_bottom() - vec2(0., height * 0.625 + 18.)
-                } else {
-                    center
-                };
+                let panel = layout(r);
                 if show_live {
-                    let area = Rect::from_min_max(
-                        r.min + vec2(12., 12.),
-                        pos2(r.right() - 12., shutter.y - height * 0.625 - 12.),
-                    );
-                    if let Some(tex) = self.live.as_mut().and_then(|live| live.frame(ctx)) {
-                        let size = tex.size_vec2();
-                        let scale = (area.size() / size).min_elem().max(0.);
-                        ui.painter().image(
-                            tex.id(),
-                            Rect::from_center_size(area.center(), size * scale),
-                            Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
-                            Color32::WHITE,
-                        );
+                    if let Some(tex) = self.live.as_mut().and_then(|l| l.frame(ctx)) {
+                        draw_frame(ui, panel.image, tex);
                     } else {
                         ui.painter().text(
-                            area.center(),
+                            panel.image.center(),
                             Align2::CENTER_CENTER,
                             "Connecting to camera…",
                             FontId::proportional(26.),
                             Color32::WHITE,
                         );
                     }
+                } else if matches!(self.screen, Screen::Ready | Screen::Countdown(_))
+                    && matches!(self.mode, Mode::Demo(_))
+                {
+                    let sample = self.sample.get_or_insert_with(|| {
+                        let (_, frame) = self
+                            .mode
+                            .capture(None)
+                            .unwrap_or_else(|_| Mode::Demo(None).capture(None).unwrap());
+                        ctx.load_texture("sample", frame, TextureOptions::LINEAR)
+                    });
+                    draw_frame(ui, panel.image, sample);
                 }
                 let title = |s: &str, scale: f32| {
                     ui.painter().text(
@@ -179,7 +231,11 @@ impl Booth {
                 };
                 if matches!(self.mode, Mode::Demo(_)) {
                     ui.painter().text(
-                        r.center_top() + vec2(0., 10.),
+                        if panel.side {
+                            pos2(panel.shutter.center().x, r.top() + 10.)
+                        } else {
+                            r.center_top() + vec2(0., 10.)
+                        },
                         Align2::CENTER_TOP,
                         "DEMO",
                         FontId::proportional(15.),
@@ -188,10 +244,14 @@ impl Booth {
                 }
                 match &mut self.screen {
                     Screen::Ready => {
-                        let rect =
-                            Rect::from_center_size(shutter, vec2(width.min(400.), height * 1.25));
+                        let rect = panel.shutter;
+                        let label = if panel.side {
+                            "Take\nphoto"
+                        } else {
+                            "Take photo"
+                        };
                         if (!show_live || self.live.as_ref().is_some_and(|l| l.ready()))
-                            && button(ui, rect, "Take photo", true)
+                            && button(ui, rect, label, true)
                         {
                             self.screen = Screen::Countdown(now + Duration::from_secs(5));
                             ctx.request_repaint();
@@ -199,47 +259,22 @@ impl Booth {
                     }
                     Screen::Countdown(end) => {
                         let number = (*end - now).as_secs_f32().ceil().to_string();
-                        if show_live {
-                            ui.painter().text(
-                                shutter,
-                                Align2::CENTER_CENTER,
-                                number,
-                                FontId::proportional(height * 1.25),
-                                MINT,
-                            );
-                        } else {
-                            title(&number, 4.)
-                        }
+                        ui.painter().text(
+                            panel.shutter.center(),
+                            Align2::CENTER_CENTER,
+                            number,
+                            FontId::proportional(panel.shutter.height().min(210.)),
+                            MINT,
+                        );
                     }
                     Screen::Capture(_) => title("Smile!", 1.),
                     Screen::Printing(_) => title("Printing…", 1.),
                     Screen::Message(msg, _) => title(msg, 0.95),
                     Screen::Review(shot, tex, _) => {
-                        let bar = Rect::from_center_size(
-                            r.center_bottom() - vec2(0., height * 0.5 + 20.),
-                            vec2(width, height),
-                        );
-                        let area = Rect::from_min_max(
-                            r.min + vec2(16., 34.),
-                            pos2(r.right() - 16., bar.top() - 16.),
-                        );
-                        let size = tex.size_vec2();
-                        let scale = (area.size() / size).min_elem().max(0.);
-                        ui.painter().image(
-                            tex.id(),
-                            Rect::from_center_size(area.center(), size * scale),
-                            Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
-                            Color32::WHITE,
-                        );
-                        let half = vec2(width / 2. - 8., height);
-                        if button(ui, Rect::from_min_size(bar.min, half), "Retake", false) {
+                        draw_frame(ui, panel.image, tex);
+                        if button(ui, panel.retake, "Retake", false) {
                             self.screen = Screen::Countdown(now + Duration::from_secs(5));
-                        } else if button(
-                            ui,
-                            Rect::from_min_size(bar.max - half, half),
-                            "Print",
-                            true,
-                        ) {
+                        } else if button(ui, panel.print, "Print", true) {
                             let mode = self.mode.clone();
                             let photo = shot.take().unwrap();
                             self.screen =
@@ -288,6 +323,7 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |_| {
             Ok(Box::new(Booth {
+                sample: None,
                 mode,
                 screen: Screen::Ready,
                 live: None,

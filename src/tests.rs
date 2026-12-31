@@ -42,6 +42,7 @@ impl Harness {
 fn idle_review_and_camera_error_reset() {
     let mut h = Harness(
         Booth {
+            sample: None,
             mode: Mode::Demo(None),
             screen: Screen::Ready,
             live: None,
@@ -51,13 +52,13 @@ fn idle_review_and_camera_error_reset() {
         Instant::now(),
     );
     h.frame(vec![]);
-    h.tap(512., 384.);
+    h.tap(512., 685.);
     h.advance(5);
     assert!(matches!(h.0.screen, Screen::Review(..)));
     h.advance(45);
     assert!(matches!(h.0.screen, Screen::Ready));
     h.0.mode = Mode::Demo(Some("missing.jpg".into()));
-    h.tap(512., 384.);
+    h.tap(512., 685.);
     h.advance(5);
     assert!(matches!(
         h.0.screen,
@@ -73,6 +74,7 @@ fn sony_capture() {
     let now = Instant::now();
     let mut h = Harness(
         Booth {
+            sample: None,
             mode: Mode::Usb,
             screen: Screen::Ready,
             live: None,
@@ -112,6 +114,7 @@ fn sony_capture() {
 fn retake_and_print() {
     let mut h = Harness(
         Booth {
+            sample: None,
             mode: Mode::Demo(None),
             screen: Screen::Ready,
             live: None,
@@ -121,7 +124,7 @@ fn retake_and_print() {
         Instant::now(),
     );
     h.frame(vec![]);
-    h.tap(512., 384.);
+    h.tap(512., 685.);
     h.advance(5);
     h.tap(360., 690.);
     assert!(matches!(h.0.screen, Screen::Countdown(_)));
@@ -132,4 +135,17 @@ fn retake_and_print() {
     assert!(matches!(h.0.screen, Screen::Message("Demo complete", _)));
     h.advance(5);
     assert!(matches!(h.0.screen, Screen::Ready));
+}
+
+#[test]
+fn widescreen_gives_the_photo_full_height() {
+    let screen = Rect::from_min_size(Pos2::ZERO, vec2(1920., 1080.));
+    let p = layout(screen);
+    assert!(p.image.area() / screen.area() > 0.83);
+    assert!(p.shutter.area() >= 51999.);
+    for button in [p.shutter, p.retake, p.print] {
+        assert!(screen.contains_rect(button));
+        assert!(!button.intersects(p.image));
+    }
+    assert!(!p.print.intersects(p.retake));
 }
