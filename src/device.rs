@@ -1,9 +1,9 @@
 use eframe::egui::ColorImage;
 use image::{ImageDecoder, ImageReader};
 use std::{fs::DirBuilder, os::unix::fs::DirBuilderExt, time::SystemTime};
-use std::{path::PathBuf, process::Command};
+use std::{io::Write, path::PathBuf};
 
-fn archive_prefix() -> std::io::Result<PathBuf> {
+fn archive_dir() -> std::io::Result<PathBuf> {
     let dir = match std::env::var_os("SNAPBOOTH_DIR").filter(|d| !d.is_empty()) {
         Some(path) => PathBuf::from(path),
         None => std::env::home_dir()
@@ -11,63 +11,71 @@ fn archive_prefix() -> std::io::Result<PathBuf> {
             .join("Pictures/Snapbooth"),
     };
     DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
+    Ok(dir)
+}
+
+fn save(dir: &std::path::Path, bytes: &[u8]) -> std::io::Result<PathBuf> {
     let stamp = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .map_err(std::io::Error::other)?
         .as_millis();
-    // Reserve a fresh prefix per shutter press. gphoto2 numbers each
-    // individual frame, even if the camera is in continuous drive mode.
-    let marker = tempfile::Builder::new()
+    let suffix = if bytes.starts_with(&[255, 216]) {
+        ".jpg"
+    } else {
+        ".arw"
+    };
+    let mut file = tempfile::Builder::new()
         .prefix(&format!("snap-{stamp}-"))
-        .tempfile_in(&dir)?;
-    Ok(marker.path().to_owned())
+        .suffix(suffix)
+        .tempfile_in(dir)?;
+    file.write_all(bytes)?;
+    file.as_file().sync_all()?;
+    let path = file.into_temp_path().keep()?;
+    eprintln!("Saved {}", path.display());
+    Ok(path)
 }
 
 #[derive(Clone)]
 pub enum Mode {
     Demo(Option<PathBuf>),
-    Usb(String),
+    Usb,
 }
 
 pub struct Shot {
     path: Option<PathBuf>,
 }
 
-fn checked(command: &mut Command) -> Result<(), String> {
-    let status = command.status().map_err(|e| format!("{command:?}: {e}"))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(format!("{command:?}: {status}"))
-    }
-}
-
 impl Mode {
-    pub fn capture(&self) -> Result<(Shot, ColorImage), String> {
+    pub fn capture(
+        &self,
+        live: Option<crate::preview::Preview>,
+    ) -> Result<(Shot, ColorImage), String> {
         let mut shot = Shot { path: None };
         match self {
             Mode::Demo(path) => shot.path = path.clone(),
-            Mode::Usb(_) => {
-                let prefix =
-                    archive_prefix().map_err(|e| format!("Cannot prepare photo archive: {e}"))?;
-                let path = prefix.with_extension("001.jpg");
-                let pattern = prefix.with_extension("%03n.jpg");
-                eprintln!("Saving {}", path.display());
-                checked(
-                    Command::new("timeout")
-                        .args([
-                            "-k",
-                            "2",
-                            "25",
-                            "gphoto2",
-                            "--capture-image-and-download",
-                            "--filenumber",
-                            "1",
-                            "--filename",
-                        ])
-                        .arg(&pattern),
-                )?;
-                shot.path = Some(path);
+            Mode::Usb => {
+                let dir = archive_dir().map_err(|e| e.to_string())?;
+                let mut cam = live.ok_or("No camera")?.camera()?;
+                let mut files = vec![];
+                let result = cam.capture_into(
+                    &sony_camera_ptp::CaptureOptions::default()
+                        .with_hold(std::time::Duration::from_millis(250))
+                        .with_timeout(Some(std::time::Duration::from_secs(6))),
+                    &mut files,
+                );
+                for file in files {
+                    let path = save(&dir, &file.data).map_err(|e| e.to_string())?;
+                    if !file.taken_before_capture
+                        && file.data.starts_with(&[255, 216])
+                        && shot.path.is_none()
+                    {
+                        shot.path = Some(path);
+                    }
+                }
+                result.map_err(|e| e.to_string())?;
+                if shot.path.is_none() {
+                    return Err("No new JPEG. Select JPEG on camera".into());
+                }
             }
         }
         let preview = if let Some(path) = &shot.path {
@@ -103,26 +111,21 @@ impl Mode {
     }
 
     pub fn print(&self, shot: Shot) -> Result<(), String> {
-        if let Mode::Usb(queue) = self {
-            let path = shot.path.as_ref().ok_or("Missing photo")?;
-            checked(
-                Command::new("timeout")
-                    .args([
-                        "-k",
-                        "2",
-                        "15",
-                        "lp",
-                        "-d",
-                        queue,
-                        "-n",
-                        "1",
-                        "-o",
-                        "fit-to-page",
-                        "--",
-                    ])
-                    .arg(path),
-            )?;
+        if let Mode::Usb = self {
+            crate::printer::print(shot.path.as_deref().ok_or("Missing photo")?)?;
         }
         Ok(())
+    }
+}
+
+#[test]
+fn preserves_every_frame() {
+    let dir = tempfile::tempdir_in(".").unwrap();
+    let data = [255, 216, 0, 1];
+    let a = save(dir.path(), &data).unwrap();
+    let b = save(dir.path(), &data).unwrap();
+    assert_ne!(a, b);
+    for p in [a, b] {
+        assert_eq!(std::fs::read(p).unwrap(), data);
     }
 }

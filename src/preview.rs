@@ -1,59 +1,64 @@
 use eframe::egui::*;
+use sony_camera_ptp::{
+    transport::usb::{UsbOptions, UsbTransport},
+    ConnectOptions, SonyCamera,
+};
 use std::{
-    io::{BufRead, BufReader},
-    process::{Child, Command, Stdio},
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
     thread,
     time::{Duration, Instant},
 };
-
-type FrameSlot = Arc<Mutex<Option<ColorImage>>>;
-
+type Camera = SonyCamera<UsbTransport>;
 pub struct Preview {
-    child: Child,
-    pixels: FrameSlot,
+    worker: Option<thread::JoinHandle<Result<Camera, String>>>,
+    stop: Arc<AtomicBool>,
+    pixels: Arc<Mutex<Option<ColorImage>>>,
     texture: Option<TextureHandle>,
     last_frame: Instant,
 }
-
 impl Preview {
     pub fn start() -> std::io::Result<Self> {
-        let mut child = Command::new("gphoto2")
-            .args(["--capture-movie", "--stdout"])
-            .stdout(Stdio::piped())
-            .spawn()?;
-        let mut stream = BufReader::new(child.stdout.take().unwrap());
-        let pixels = FrameSlot::default();
+        let stop = Arc::new(AtomicBool::new(false));
+        let done = stop.clone();
+        let pixels = Arc::new(Mutex::new(None));
         let slot = pixels.clone();
-        thread::spawn(move || {
-            // gphoto2 sends concatenated JPEGs. Only retain the newest decoded frame.
-            let mut bytes = Vec::new();
-            while let Ok(1..) = stream.read_until(0xd9, &mut bytes) {
-                if bytes.len() > 8 * 1024 * 1024 {
-                    break;
-                }
-                if !bytes.ends_with(&[0xff, 0xd9]) {
-                    continue;
-                }
-                if let Ok(img) =
-                    image::load_from_memory_with_format(&bytes, image::ImageFormat::Jpeg)
-                {
-                    let rgb = img.into_rgb8();
-                    let frame =
-                        ColorImage::from_rgb([rgb.width() as usize, rgb.height() as usize], &rgb);
-                    *slot.lock().unwrap() = Some(frame);
-                }
-                bytes.clear();
+        let worker = thread::Builder::new().spawn(move || {
+            let usb = UsbTransport::open_first(UsbOptions::default()).map_err(|e| e.to_string())?;
+            let mut cam = SonyCamera::connect(
+                usb,
+                ConnectOptions::default().with_protocol(sony_camera_ptp::ProtocolRequest::V2),
+            )
+            .map_err(|e| e.to_string())?;
+            while !done.load(Ordering::Acquire) {
+                let jpeg = cam.live_view_frame().map_err(|e| e.to_string())?.jpeg;
+                let rgb = image::load_from_memory_with_format(&jpeg, image::ImageFormat::Jpeg)
+                    .map_err(|e| e.to_string())?
+                    .into_rgb8();
+                let frame =
+                    ColorImage::from_rgb([rgb.width() as usize, rgb.height() as usize], &rgb);
+                *slot.lock().unwrap() = Some(frame);
             }
-        });
+            Ok(cam)
+        })?;
         Ok(Self {
-            child,
+            worker: Some(worker),
+            stop,
             pixels,
             texture: None,
             last_frame: Instant::now(),
         })
     }
-
+    pub fn camera(mut self) -> Result<Camera, String> {
+        self.stop.store(true, Ordering::Release);
+        self.worker
+            .take()
+            .unwrap()
+            .join()
+            .map_err(|_| "Preview worker failed")?
+    }
     pub fn frame(&mut self, ctx: &Context) -> Option<&TextureHandle> {
         if let Some(img) = self.pixels.lock().unwrap().take() {
             self.last_frame = Instant::now();
@@ -64,29 +69,23 @@ impl Preview {
         }
         self.texture.as_ref()
     }
-
+    pub fn ready(&self) -> bool {
+        self.texture.is_some()
+    }
+    pub fn report_failure(mut self) {
+        if self.worker.as_ref().is_some_and(|w| w.is_finished()) {
+            if let Ok(Err(e)) = self.worker.take().unwrap().join() {
+                eprintln!("Camera: {e}");
+            }
+        }
+    }
     pub fn stalled(&self) -> bool {
-        self.last_frame.elapsed() > Duration::from_secs(4)
+        self.last_frame.elapsed() > Duration::from_secs(6)
+            || self.worker.as_ref().is_some_and(|h| h.is_finished())
     }
 }
-
 impl Drop for Preview {
     fn drop(&mut self) {
-        if matches!(self.child.try_wait(), Ok(Some(_))) {
-            return;
-        }
-        // Allow gphoto2 to end the live session and release USB before capture.
-        // We own the unreaped child, so its PID cannot have been reused.
-        unsafe {
-            libc::kill(self.child.id() as i32, libc::SIGINT);
-        }
-        for _ in 0..40 {
-            if matches!(self.child.try_wait(), Ok(Some(_))) {
-                return;
-            }
-            thread::sleep(Duration::from_millis(10));
-        }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        self.stop.store(true, Ordering::Release);
     }
 }

@@ -1,21 +1,16 @@
-# Snapbooth
+# Snapbooth 0.4
 
-Run from a writable directory on Linux with a desktop and a working Vulkan or OpenGL driver. The included binary is for x86-64 Linux. If incompatible, rebuild with recent stable Rust using `cargo build --release --locked` and run `./target/release/snapbooth` in place of `./snapbooth`.
+One x86-64 Linux desktop executable. The app uses sony-camera-ptp for the A7C and sends Raster3 postcard jobs directly to a Canon SELPHY CP1500 using the Linux usblp kernel driver. No gphoto2, CUPS, Gutenprint, network or background service is required. The host still needs compatible glibc, a desktop with graphics drivers, and USB permissions.
 
-1. Try `./snapbooth --demo` or `./snapbooth --demo sample.jpg`. Demo never accesses either device. Escape exits.
-2. Connect the Sony A7C by USB data cable. Select PC Remote over USB, JPEG only and computer as the save destination. Close other camera apps. Install gphoto2, GNU coreutils, CUPS and Gutenprint 5.3.5 or newer. Use a fresh directory and run `gphoto2 --auto-detect` then `gphoto2 --capture-image-and-download --filename check.jpg`. Check focus, framing and shutter delay. Use a fixed tripod and mark where to stand. Select Single Shot drive, Large JPEG and Original PC save size. USB live view runs while waiting and during countdown. The preview stops before a separate still capture. Review uses a thumbnail and printing uses the archived original. If a burst occurs, each frame gets a number and the first is used for review.
-3. Connect the CP1500 by a second USB data cable. In CUPS (http://localhost:631/admin) select the local Gutenprint dye-sub USB device and CP1500 driver. Name the queue Booth and set the loaded paper size as default. Verify with `lpstat -v Booth`. If the USB device is missing, check for ipp-usb claiming the printer. See [driver release notes](https://wiki.linuxfromscratch.org/blfs/ticket/21235) and [IPP-over-USB issues](https://github.com/OpenPrinting/cups/discussions/994).
-4. With Wi-Fi off, run `lp -d Booth -n 1 -o fit-to-page -- check.jpg`. This uses one sheet. Verify margins and orientation. The driver controls the final crop. The app uses the queue you specify, so verify that it is local.
-5. Run `./snapbooth --printer Booth`. Tap Take photo for a five-second countdown. Retake starts a new countdown. Print submits one original JPEG. The screen resets after five seconds or after 45 seconds of inactivity on review. Disable screen lock and sleep for the event. Rehearse several times after a cold boot with Wi-Fi off.
+1. Extract the archive and run `./snapbooth --demo` to rehearse without hardware. Optionally supply a JPEG after --demo. Escape closes the window.
+2. Connect the Sony by USB in PC Remote mode. Select Single Shot, Large JPEG, Original PC transfer size and computer save destination. Mark a standing position, focus on it and switch to manual focus for predictable timing. Close other camera applications. Disable sleep.
+3. Connect the CP1500 by USB with P postcard cassette and matching ribbon. Check `./snapbooth --printer-status`. This reads status without printing. If denied, confirm the printer node with `cat /sys/class/usbmisc/lp0/device/ieee1284_id`. For that node, `sudo setfacl -m "u:$USER:rw" /dev/usb/lp0` grants access until disconnect. Adjust lp0 if needed. If there is no node, check the usblp kernel module and other USB printer services.
+4. Run `./snapbooth` with no arguments. The button appears when the first live frame arrives. Tap Take photo, wait five seconds and choose Print or Retake. Review clears after 45 seconds. Each Print sends one job and waits for the printer to return to idle. Check the printer screen before retrying an interrupted job. There is no automatic retry or local print queue.
 
-“Sent to printer” means CUPS accepted the job. Check `lpstat -o Booth` before retrying after a timeout. Check terminal output for errors. No automatic retry.
+## Photos
 
-## Photo archive
+Every downloaded original goes into `~/Pictures/Snapbooth/` with a unique filename, including retakes and unprinted images. Set `SNAPBOOTH_DIR` to change the directory. Check free space before the event. There is no automatic cleanup. The first new JPEG is used for review and printing. The printer image is generated from the original with EXIF orientation applied, rotated to portrait and centre cropped to fill 1248×1872 pixels. Test framing, colour and margins on paper before the event.
 
-Every camera download goes straight to `~/Pictures/Snapbooth/` as a full-resolution JPEG with a timestamp and unique suffix. Retake, inactivity, print failure and exit all leave the originals in place. Demo mode saves nothing. To choose another directory, launch with `SNAPBOOTH_DIR="$HOME/Pictures/Event" ./snapbooth --printer Booth`.
+## Development
 
-Snapbooth reserves a unique filename prefix before firing the shutter. If the folder is unavailable, check the terminal for details. Interrupted transfers may leave partial files. Check free space before the event and let guests know retakes are saved too. There is no automatic cleanup.
-
-Run `cargo test --locked` for simulated input and fake camera and print tests.
-
-For a hardware test, close other camera apps and run `cargo test --locked sony_capture -- --ignored --nocapture`. This uses a simulated tap with the real camera, triggers the shutter and saves the photo without printing. Check JPEG dimensions in the archive. On the tested A7C, preview was 1024×680 and Large JPEG was 6000×4000.
+Use recent stable Rust. Run `cargo test --locked` for hardware-free tests and `cargo build --release --locked` for a local build. The optional `bash package.sh` builds an x86-64 Linux archive using cached crates and GNU binutils. The ignored sony_capture test triggers a real shutter release. The ignored test_print test deliberately sends a synthetic job with the paper cassette removed. Cancel that job before inserting paper.

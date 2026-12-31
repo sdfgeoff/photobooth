@@ -1,5 +1,6 @@
 mod device;
 mod preview;
+mod printer;
 use device::{Mode, Shot};
 use eframe::egui::*;
 use std::{
@@ -51,10 +52,7 @@ impl Booth {
             Screen::Countdown(end) if now >= *end => {
                 let mode = self.mode.clone();
                 let live = self.live.take();
-                Screen::Capture(thread::spawn(move || {
-                    drop(live);
-                    mode.capture()
-                }))
+                Screen::Capture(thread::spawn(move || mode.capture(live)))
             }
             Screen::Review(_, _, end) | Screen::Message(_, end) if now >= *end => Screen::Ready,
             _ => return,
@@ -78,7 +76,14 @@ impl Booth {
                     ),
                     Err(e) => {
                         eprintln!("{e}");
-                        Screen::Message("Camera error. Please try again.", until)
+                        Screen::Message(
+                            if e.contains("autofocus") {
+                                "Couldn’t focus. Try again."
+                            } else {
+                                "Camera error. Please try again."
+                            },
+                            until,
+                        )
                     }
                 },
                 Screen::Printing(h) => match h
@@ -89,13 +94,20 @@ impl Booth {
                         if matches!(self.mode, Mode::Demo(_)) {
                             "Demo complete"
                         } else {
-                            "Sent to printer"
+                            "Print complete"
                         },
                         until,
                     ),
                     Err(e) => {
                         eprintln!("{e}");
-                        Screen::Message("Please check the printer", until)
+                        Screen::Message(
+                            if e.contains("No paper") {
+                                "Please load postcard paper"
+                            } else {
+                                "Please check the printer"
+                            },
+                            until,
+                        )
                     }
                 },
                 _ => unreachable!(),
@@ -104,12 +116,14 @@ impl Booth {
         if !matches!(self.screen, Screen::Ready) {
             ctx.request_repaint_after(Duration::from_millis(60));
         }
-        let show_live = matches!(self.mode, Mode::Usb(_))
+        let show_live = matches!(self.mode, Mode::Usb)
             && matches!(self.screen, Screen::Ready | Screen::Countdown(_));
         if show_live {
             ctx.request_repaint_after(Duration::from_millis(33));
             if self.live.as_ref().is_some_and(|live| live.stalled()) {
-                self.live = None;
+                if let Some(live) = self.live.take() {
+                    live.report_failure();
+                }
             }
             if self.live.is_none() && now >= self.retry {
                 self.retry = now + Duration::from_secs(2);
@@ -176,7 +190,9 @@ impl Booth {
                     Screen::Ready => {
                         let rect =
                             Rect::from_center_size(shutter, vec2(width.min(400.), height * 1.25));
-                        if button(ui, rect, "Take photo", true) {
+                        if (!show_live || self.live.as_ref().is_some_and(|l| l.ready()))
+                            && button(ui, rect, "Take photo", true)
+                        {
                             self.screen = Screen::Countdown(now + Duration::from_secs(5));
                             ctx.request_repaint();
                         }
@@ -196,7 +212,7 @@ impl Booth {
                         }
                     }
                     Screen::Capture(_) => title("Smile!", 1.),
-                    Screen::Printing(_) => title("Sending…", 1.),
+                    Screen::Printing(_) => title("Printing…", 1.),
                     Screen::Message(msg, _) => title(msg, 0.95),
                     Screen::Review(shot, tex, _) => {
                         let bar = Rect::from_center_size(
@@ -249,9 +265,16 @@ fn main() -> eframe::Result {
     let mode = match args.as_slice() {
         [s] if s == "--demo" => Mode::Demo(None),
         [s, path] if s == "--demo" => Mode::Demo(Some(path.into())),
-        [s, q] if s == "--printer" && !q.is_empty() => Mode::Usb(q.clone()),
+        [] => Mode::Usb,
+        [s] if s == "--printer-status" => {
+            if let Err(e) = printer::inspect() {
+                eprintln!("{e}");
+                std::process::exit(1)
+            }
+            return Ok(());
+        }
         _ => {
-            eprintln!("Usage: snapbooth --demo [photo.jpg] | --printer QUEUE");
+            eprintln!("Usage: snapbooth [--demo [photo.jpg] | --printer-status]");
             std::process::exit(2)
         }
     };

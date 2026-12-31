@@ -8,7 +8,7 @@ for symbol in cosh sinh acosf asinf coshf sinhf atan2f; do
   args+=(-C "link-arg=-Wl,--wrap=$symbol")
 done > target/compat.s
 as --noexecstack target/compat.s -o target/compat.o
-cargo rustc --locked --offline -- -C link-arg=target/compat.o "${args[@]}"
-strip -o snapbooth target/debug/snapbooth
+cargo rustc --release --locked --offline -- -C link-arg=target/compat.o "${args[@]}"
+strip -o snapbooth target/release/snapbooth
 chmod 755 snapbooth
-tar -czf snapbooth-linux.tar.gz --transform='s,^,snapbooth-linux/,' Cargo.toml Cargo.lock README.md src snapbooth package.sh
+tar -czf snapbooth-linux.tar.gz snapbooth
