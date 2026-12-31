@@ -126,11 +126,11 @@ fn retake_and_print() {
     h.frame(vec![]);
     h.tap(512., 685.);
     h.advance(5);
-    h.tap(360., 690.);
+    h.tap(180., 690.);
     assert!(matches!(h.0.screen, Screen::Countdown(_)));
     h.advance(5);
-    h.tap(670., 690.);
-    h.tap(670., 690.);
+    h.tap(845., 690.);
+    h.tap(845., 690.);
     h.advance(0);
     assert!(matches!(h.0.screen, Screen::Message("Demo complete", _)));
     h.advance(5);
@@ -138,14 +138,22 @@ fn retake_and_print() {
 }
 
 #[test]
-fn widescreen_gives_the_photo_full_height() {
-    let screen = Rect::from_min_size(Pos2::ZERO, vec2(1920., 1080.));
-    let p = layout(screen);
-    assert!(p.image.area() / screen.area() > 0.83);
-    assert!(p.shutter.area() >= 51999.);
-    for button in [p.shutter, p.retake, p.print] {
-        assert!(screen.contains_rect(button));
-        assert!(!button.intersects(p.image));
+fn preview_fills_screen_and_review_fits() {
+    for screen_size in [vec2(1920., 1080.), vec2(1024., 768.), vec2(800., 1280.)] {
+        let screen = Rect::from_min_size(Pos2::ZERO, screen_size);
+        let p = layout(screen);
+        for size in [vec2(1024., 680.), vec2(600., 400.)] {
+            assert!(image_rect(p.image, size, true)
+                .expand(0.01)
+                .contains_rect(screen));
+            assert!(screen
+                .expand(0.01)
+                .contains_rect(image_rect(p.image, size, false)));
+        }
+        for button in [p.shutter, p.retake, p.print] {
+            assert!(screen.contains_rect(button));
+            assert!(button.height() >= 100.);
+        }
+        assert!(!p.print.intersects(p.retake));
     }
-    assert!(!p.print.intersects(p.retake));
 }

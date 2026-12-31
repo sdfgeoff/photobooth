@@ -5,7 +5,7 @@ One x86-64 Linux desktop executable. The app uses sony-camera-ptp for the A7C an
 1. Extract the archive and run `./snapbooth --demo` to rehearse without hardware. Optionally supply a JPEG after --demo. Escape closes the window.
 2. Connect the Sony by USB in PC Remote mode. Select Single Shot, Large JPEG, Original PC transfer size and computer save destination. Mark a standing position, focus on it and switch to manual focus for predictable timing. Close other camera applications. Disable sleep.
 3. Connect the CP1500 by USB with P postcard cassette and matching ribbon. Check `./snapbooth --printer-status`. This reads status without printing. If denied, confirm the printer node with `cat /sys/class/usbmisc/lp0/device/ieee1284_id`. For that node, `sudo setfacl -m "u:$USER:rw" /dev/usb/lp0` grants access until disconnect. Adjust lp0 if needed. If there is no node, check the usblp kernel module and other USB printer services.
-4. Run `./snapbooth` with no arguments. The button appears when the first live frame arrives. Tap Take photo, wait five seconds and choose Print or Retake. Review clears after 45 seconds. Each Print sends one job and waits for the printer to return to idle. Check the printer screen before retrying an interrupted job. There is no automatic retry or local print queue.
+4. Run `./snapbooth` with no arguments. The button appears over the first live frame. Live view fills the screen and may crop the edges. Review fits the full photo. Tap Take photo, wait five seconds and choose Print or Retake. Review clears after 45 seconds. Each Print sends one job and waits for the printer to return to idle. Check the printer screen before retrying an interrupted job. There is no automatic retry or local print queue.
 
 ## Photos
 

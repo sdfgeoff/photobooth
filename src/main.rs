@@ -29,18 +29,18 @@ const INK: Color32 = Color32::from_rgb(15, 27, 32);
 
 fn button(ui: &mut Ui, rect: Rect, label: &str, primary: bool) -> bool {
     let (bg, fg) = if primary {
-        (MINT, INK)
+        (Color32::from_rgba_unmultiplied(138, 240, 199, 232), INK)
     } else {
-        (Color32::from_rgb(46, 65, 73), Color32::WHITE)
+        (
+            Color32::from_rgba_unmultiplied(15, 27, 32, 212),
+            Color32::WHITE,
+        )
     };
     ui.put(
         rect,
         Button::new(
             RichText::new(label)
-                .size(
-                    (rect.height() * 0.36)
-                        .min(rect.width() / if label.contains('\n') { 4.2 } else { 6.5 }),
-                )
+                .size((rect.height() * 0.36).min(rect.width() / 6.5))
                 .color(fg)
                 .strong(),
         )
@@ -55,50 +55,40 @@ struct Layout {
     shutter: Rect,
     retake: Rect,
     print: Rect,
-    side: bool,
 }
 
+// Keep navigation at the edges so it doesn't cover the middle of a group.
 fn layout(r: Rect) -> Layout {
-    let center = r.center();
-    let height = (r.height() * 0.14).clamp(52., 104.);
-    if r.aspect_ratio() >= 1.48 {
-        // Use the spare width beside a 3:2 frame for the controls.
-        let rail = (r.width() - 1.5 * r.height()).max((r.width() * 0.15).clamp(174., 320.));
-        let width = (rail - 24.).min(340.);
-        let x = r.right() - rail * 0.5;
-        let h = (height * 302. / width).max(height).min(r.height() * 0.40);
-        let shutter_h = (height * 1.25 * 400. / width).min(r.height() * 0.46);
-        let size = vec2(width, h);
-        Layout {
-            side: true,
-            image: Rect::from_min_max(r.min, pos2(r.right() - rail, r.bottom())),
-            shutter: Rect::from_center_size(pos2(x, center.y), vec2(width, shutter_h)),
-            retake: Rect::from_center_size(pos2(x, center.y - h * 0.5 - 8.), size),
-            print: Rect::from_center_size(pos2(x, center.y + h * 0.5 + 8.), size),
-        }
-    } else {
-        let width = (r.width() * 0.9).min(620.);
-        let size = vec2(width * 0.5 - 8., height);
-        let y = r.bottom() - height * 0.625 - 8.;
-        Layout {
-            side: false,
-            image: Rect::from_min_max(r.min, pos2(r.right(), y - height * 0.625 - 8.)),
-            shutter: Rect::from_center_size(
-                pos2(center.x, y),
-                vec2(width.min(400.), height * 1.25),
-            ),
-            retake: Rect::from_center_size(pos2(center.x - width * 0.25 - 4., y), size),
-            print: Rect::from_center_size(pos2(center.x + width * 0.25 + 4., y), size),
-        }
+    let h = (r.height() * 0.14).clamp(52., 104.);
+    let inset = (r.width().min(r.height()) * 0.035).min(32.);
+    let size = vec2(((r.width() - 2. * inset - 16.) * 0.5).min(302.), h);
+    let shutter_size = vec2((r.width() - 2. * inset).min(400.), h * 1.25);
+    Layout {
+        image: r,
+        shutter: Rect::from_center_size(
+            r.center_bottom() - vec2(0., inset + shutter_size.y / 2.),
+            shutter_size,
+        ),
+        retake: Rect::from_min_size(r.left_bottom() + vec2(inset, -inset - h), size),
+        print: Rect::from_min_size(r.right_bottom() - Vec2::splat(inset) - size, size),
     }
 }
 
-fn draw_frame(ui: &Ui, area: Rect, tex: &TextureHandle) {
-    let size = tex.size_vec2();
-    let scale = (area.size() / size).min_elem().max(0.);
-    ui.painter().image(
+fn image_rect(area: Rect, size: Vec2, live: bool) -> Rect {
+    let ratios = area.size() / size;
+    // Fill the display for framing. Always fit the entire original on review.
+    let scale = if live {
+        ratios.max_elem()
+    } else {
+        ratios.min_elem()
+    };
+    Rect::from_center_size(area.center(), size * scale)
+}
+
+fn draw_frame(ui: &Ui, area: Rect, tex: &TextureHandle, live: bool) {
+    ui.painter().with_clip_rect(area).image(
         tex.id(),
-        Rect::from_center_size(area.center(), size * scale),
+        image_rect(area, tex.size_vec2(), live),
         Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
         Color32::WHITE,
     );
@@ -198,7 +188,7 @@ impl Booth {
                 let panel = layout(r);
                 if show_live {
                     if let Some(tex) = self.live.as_mut().and_then(|l| l.frame(ctx)) {
-                        draw_frame(ui, panel.image, tex);
+                        draw_frame(ui, panel.image, tex, true);
                     } else {
                         ui.painter().text(
                             panel.image.center(),
@@ -218,7 +208,7 @@ impl Booth {
                             .unwrap_or_else(|_| Mode::Demo(None).capture(None).unwrap());
                         ctx.load_texture("sample", frame, TextureOptions::LINEAR)
                     });
-                    draw_frame(ui, panel.image, sample);
+                    draw_frame(ui, panel.image, sample, true);
                 }
                 let title = |s: &str, scale: f32| {
                     ui.painter().text(
@@ -229,27 +219,10 @@ impl Booth {
                         MINT,
                     );
                 };
-                if matches!(self.mode, Mode::Demo(_)) {
-                    ui.painter().text(
-                        if panel.side {
-                            pos2(panel.shutter.center().x, r.top() + 10.)
-                        } else {
-                            r.center_top() + vec2(0., 10.)
-                        },
-                        Align2::CENTER_TOP,
-                        "DEMO",
-                        FontId::proportional(15.),
-                        MINT,
-                    );
-                }
                 match &mut self.screen {
                     Screen::Ready => {
                         let rect = panel.shutter;
-                        let label = if panel.side {
-                            "Take\nphoto"
-                        } else {
-                            "Take photo"
-                        };
+                        let label = "Take photo";
                         if (!show_live || self.live.as_ref().is_some_and(|l| l.ready()))
                             && button(ui, rect, label, true)
                         {
@@ -259,11 +232,15 @@ impl Booth {
                     }
                     Screen::Countdown(end) => {
                         let number = (*end - now).as_secs_f32().ceil().to_string();
+                        let radius = panel.shutter.height() * 0.5;
+                        let at = panel.print.right_bottom() - Vec2::splat(radius);
+                        ui.painter()
+                            .circle_filled(at, radius, Color32::from_black_alpha(190));
                         ui.painter().text(
-                            panel.shutter.center(),
+                            at,
                             Align2::CENTER_CENTER,
                             number,
-                            FontId::proportional(panel.shutter.height().min(210.)),
+                            FontId::proportional(radius * 1.5),
                             MINT,
                         );
                     }
@@ -271,7 +248,7 @@ impl Booth {
                     Screen::Printing(_) => title("Printing…", 1.),
                     Screen::Message(msg, _) => title(msg, 0.95),
                     Screen::Review(shot, tex, _) => {
-                        draw_frame(ui, panel.image, tex);
+                        draw_frame(ui, panel.image, tex, false);
                         if button(ui, panel.retake, "Retake", false) {
                             self.screen = Screen::Countdown(now + Duration::from_secs(5));
                         } else if button(ui, panel.print, "Print", true) {
@@ -281,6 +258,19 @@ impl Booth {
                                 Screen::Printing(thread::spawn(move || mode.print(photo)));
                         }
                     }
+                }
+                if matches!(self.mode, Mode::Demo(_)) {
+                    let badge =
+                        Rect::from_center_size(r.center_top() + vec2(0., 26.), vec2(76., 28.));
+                    ui.painter()
+                        .rect_filled(badge, 14, Color32::from_black_alpha(175));
+                    ui.painter().text(
+                        badge.center(),
+                        Align2::CENTER_CENTER,
+                        "DEMO",
+                        FontId::proportional(15.),
+                        MINT,
+                    );
                 }
             });
     }
