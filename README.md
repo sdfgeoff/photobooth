@@ -14,3 +14,14 @@ Every downloaded original goes into `~/Pictures/Snapbooth/` with a unique filena
 ## Development
 
 Use recent stable Rust. Run `cargo test --locked` for hardware-free tests and `cargo build --release --locked` for a local build. The optional `bash package.sh` builds an x86-64 Linux archive using cached crates and GNU binutils. The ignored sony_capture test triggers a real shutter release. The ignored test_print test deliberately sends a synthetic job with the paper cassette removed. Cancel that job before inserting paper.
+
+## Persistent USB access
+
+On a systemd-logind desktop run `./snapbooth --printer-status` as the booth user. If the printer or camera needs permission, install the included device-specific udev rule once on that computer from the source directory. The active local desktop user gets access when these devices connect.
+
+```sh
+sudo install -m 0644 70-snapbooth.rules /etc/udev/rules.d/
+sudo udevadm control --reload-rules
+```
+
+Reconnect both USB cables and try again. No permission changes are needed if both devices already work. This rule does not apply to unattended system services or SSH-only sessions.
