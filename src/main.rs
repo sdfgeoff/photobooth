@@ -28,13 +28,11 @@ const MINT: Color32 = Color32::from_rgb(138, 240, 199);
 const INK: Color32 = Color32::from_rgb(15, 27, 32);
 
 fn button(ui: &mut Ui, rect: Rect, label: &str, primary: bool) -> bool {
+    // Review buttons straddle the photo and the dark margins.
     let (bg, fg) = if primary {
-        (Color32::from_rgba_unmultiplied(138, 240, 199, 232), INK)
+        (MINT, INK)
     } else {
-        (
-            Color32::from_rgba_unmultiplied(15, 27, 32, 212),
-            Color32::WHITE,
-        )
+        (INK, Color32::WHITE)
     };
     ui.put(
         rect,
@@ -45,6 +43,7 @@ fn button(ui: &mut Ui, rect: Rect, label: &str, primary: bool) -> bool {
                 .strong(),
         )
         .fill(bg)
+        .stroke(Stroke::new(3., fg))
         .corner_radius(22),
     )
     .clicked()
